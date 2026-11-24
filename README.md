@@ -24,6 +24,12 @@ npm install three-zoo
 
 Peer dep: `three` >=0.157.0 <0.188.0
 
+### Private members
+
+The published code prefixes class members outside the API with `_private_`. A minifier shortens
+them when given the prefix: terser `mangle: { properties: { regex: /^_private_/ } }`, esbuild
+`--mangle-props=^_private_`.
+
 ## License
 
 MIT
