@@ -55,113 +55,55 @@ export class InstancedMeshInstance {
   }
 
   public setPosition(source: Vector3, flushTransform = false): this {
-    this.updateTransformFromMatrix();
-
-    if (!this.position.equals(source)) {
-      this.position.copy(source);
-      this.needsUpdateMatrixFromTransform = true;
-
-      if (flushTransform) {
-        this.flushTransform();
-      }
-    }
-
-    return this;
+    return this.setPosition3f(source.x, source.y, source.z, flushTransform);
   }
 
   public setPosition3f(x: number, y: number, z: number, flushTransform = false): this {
     this.updateTransformFromMatrix();
-
-    if (this.position.x !== x || this.position.y !== y || this.position.z !== z) {
-      this.position.set(x, y, z);
+    const { position } = this;
+    if (position.x !== x || position.y !== y || position.z !== z) {
+      position.set(x, y, z);
       this.needsUpdateMatrixFromTransform = true;
-
-      if (flushTransform) {
-        this.flushTransform();
-      }
     }
-
-    return this;
+    return this.flushIf(flushTransform);
   }
 
   public setQuaternion(source: Quaternion, flushTransform = false): this {
-    this.updateTransformFromMatrix();
-
-    if (!this.quaternion.equals(source)) {
-      this.quaternion.copy(source);
-      this.needsUpdateMatrixFromTransform = true;
-
-      if (flushTransform) {
-        this.flushTransform();
-      }
-    }
-
-    return this;
+    return this.setQuaternion4f(source.x, source.y, source.z, source.w, flushTransform);
   }
 
   public setQuaternion4f(x: number, y: number, z: number, w: number, flushTransform = false): this {
     this.updateTransformFromMatrix();
-
-    if (
-      this.quaternion.x !== x ||
-      this.quaternion.y !== y ||
-      this.quaternion.z !== z ||
-      this.quaternion.w !== w
-    ) {
-      this.quaternion.set(x, y, z, w);
+    const { quaternion } = this;
+    if (quaternion.x !== x || quaternion.y !== y || quaternion.z !== z || quaternion.w !== w) {
+      quaternion.set(x, y, z, w);
       this.needsUpdateMatrixFromTransform = true;
-
-      if (flushTransform) {
-        this.flushTransform();
-      }
     }
-
-    return this;
+    return this.flushIf(flushTransform);
   }
 
   public setScale(source: Vector3, flushTransform = false): this {
-    this.updateTransformFromMatrix();
-
-    if (!this.scale.equals(source)) {
-      this.scale.copy(source);
-      this.needsUpdateMatrixFromTransform = true;
-
-      if (flushTransform) {
-        this.flushTransform();
-      }
-    }
-
-    return this;
+    return this.setScale3f(source.x, source.y, source.z, flushTransform);
   }
 
   public setScale3f(x: number, y: number, z: number, flushTransform = false): this {
     this.updateTransformFromMatrix();
-
-    if (this.scale.x !== x || this.scale.y !== y || this.scale.z !== z) {
-      this.scale.set(x, y, z);
+    const { scale } = this;
+    if (scale.x !== x || scale.y !== y || scale.z !== z) {
+      scale.set(x, y, z);
       this.needsUpdateMatrixFromTransform = true;
-
-      if (flushTransform) {
-        this.flushTransform();
-      }
     }
-
-    return this;
+    return this.flushIf(flushTransform);
   }
 
   public setTransform(source: Matrix4, flushTransform = false): this {
     this.updateMatrixFromTransform();
-
     if (!this.matrix.equals(source)) {
       this.matrix.copy(source);
       this.needsUpdateTransformFromMatrix = true;
       this.needsUpdateInstancedMatrixFromLocalMatrix = true;
-
-      if (flushTransform) {
-        this.flushTransform();
-      }
     }
-    return this;
+    return this.flushIf(flushTransform);
   }
 
   public flushTransform(): void {
@@ -175,6 +117,13 @@ export class InstancedMeshInstance {
       this.pool.setTransformMatrix(this.handler, this.matrix);
       this.needsUpdateInstancedMatrixFromLocalMatrix = false;
     }
+  }
+
+  private flushIf(needed: boolean): this {
+    if (needed) {
+      this.flushTransform();
+    }
+    return this;
   }
 
   private updateTransformFromMatrix(): void {

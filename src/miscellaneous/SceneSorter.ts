@@ -22,21 +22,16 @@ export class SceneSorter {
   ): void {
     object.updateWorldMatrix(true, true);
 
-    const meshes: Mesh[] = [];
-    SceneTraversal.enumerateObjectsByType(object, Mesh, (mesh) => meshes.push(mesh));
-
-    if (meshes.length === 0) {
-      return;
-    }
-
-    meshes.sort((a, b) => {
-      const distanceA = TEMP_BOX3.setFromObject(a).getCenter(TEMP_VECTOR).distanceToSquared(point);
-      const distanceB = TEMP_BOX3.setFromObject(b).getCenter(TEMP_VECTOR).distanceToSquared(point);
-      return reverseOrder ? distanceB - distanceA : distanceA - distanceB;
+    const entries: { mesh: Mesh; distance: number }[] = [];
+    SceneTraversal.enumerateObjectsByType(object, Mesh, (mesh) => {
+      const center = TEMP_BOX3.setFromObject(mesh).getCenter(TEMP_VECTOR);
+      entries.push({ mesh, distance: center.distanceToSquared(point) });
     });
 
-    for (let i = 0; i < meshes.length; i++) {
-      meshes[i].renderOrder = baseRenderOrder + i;
+    entries.sort((a, b) => (reverseOrder ? b.distance - a.distance : a.distance - b.distance));
+
+    for (let i = 0; i < entries.length; i++) {
+      entries[i].mesh.renderOrder = baseRenderOrder + i;
     }
   }
 }

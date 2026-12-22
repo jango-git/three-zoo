@@ -1,15 +1,13 @@
 import type { MeshBasicMaterial } from "three";
 import { Color, MeshPhysicalMaterial } from "three";
 
-export interface BasicToPhysicalConverterOptions {
-  preserveName: boolean;
-  copyUserData: boolean;
-  disposeOriginal: boolean;
-  clearcoat: number;
-  clearcoatRoughness: number;
-  sheen: number;
-  transmission: number;
-  ior: number;
+import type { ConverterOptions } from "./ConverterOptions.js";
+import { copyCommonProperties } from "./copyCommonProperties.js";
+import { copyBaseMaps } from "./copyTextureMaps.js";
+import type { PhysicalLayerOptions } from "./physicalLayers.js";
+import { applyPhysicalLayers } from "./physicalLayers.js";
+
+export interface BasicToPhysicalConverterOptions extends ConverterOptions, PhysicalLayerOptions {
   metalness: number;
   roughness: number;
   emissive: Color | string | number;
@@ -33,11 +31,10 @@ export class BasicToPhysicalConverter {
 
     const physicalMaterial = new MeshPhysicalMaterial();
 
-    this.copyBasicProperties(material, physicalMaterial, config);
+    copyCommonProperties(material, physicalMaterial, config);
     this.convertColorAndPBRProperties(material, physicalMaterial, config);
     this.convertTextureMaps(material, physicalMaterial);
-    this.convertTransparencyProperties(material, physicalMaterial);
-    this.applyPhysicalProperties(physicalMaterial, config);
+    applyPhysicalLayers(physicalMaterial, config);
 
     if (config.disposeOriginal) {
       material.dispose();
@@ -45,29 +42,6 @@ export class BasicToPhysicalConverter {
 
     physicalMaterial.needsUpdate = true;
     return physicalMaterial;
-  }
-
-  private static copyBasicProperties(
-    source: MeshBasicMaterial,
-    target: MeshPhysicalMaterial,
-    config: BasicToPhysicalConverterConfig,
-  ): void {
-    if (config.preserveName) {
-      target.name = source.name;
-    }
-
-    target.side = source.side;
-    target.visible = source.visible;
-    target.fog = source.fog;
-    target.wireframe = source.wireframe;
-    target.wireframeLinewidth = source.wireframeLinewidth;
-    target.wireframeLinecap = source.wireframeLinecap;
-    target.wireframeLinejoin = source.wireframeLinejoin;
-    target.vertexColors = source.vertexColors;
-
-    if (config.copyUserData) {
-      target.userData = { ...source.userData };
-    }
   }
 
   private static convertColorAndPBRProperties(
@@ -99,69 +73,7 @@ export class BasicToPhysicalConverter {
   }
 
   private static convertTextureMaps(source: MeshBasicMaterial, target: MeshPhysicalMaterial): void {
-    if (source.map) {
-      target.map = source.map;
-    }
-
-    if (source.alphaMap) {
-      target.alphaMap = source.alphaMap;
-    }
-
-    if (source.lightMap) {
-      target.lightMap = source.lightMap;
-      target.lightMapIntensity = source.lightMapIntensity;
-    }
-
-    if (source.aoMap) {
-      target.aoMap = source.aoMap;
-      target.aoMapIntensity = source.aoMapIntensity;
-    }
-
-    if (source.envMap) {
-      target.envMap = source.envMap;
-    }
-  }
-
-  private static convertTransparencyProperties(
-    source: MeshBasicMaterial,
-    target: MeshPhysicalMaterial,
-  ): void {
-    target.transparent = source.transparent;
-    target.opacity = source.opacity;
-    target.alphaTest = source.alphaTest;
-    target.depthTest = source.depthTest;
-    target.depthWrite = source.depthWrite;
-    target.blending = source.blending;
-    target.blendSrc = source.blendSrc;
-    target.blendDst = source.blendDst;
-    target.blendEquation = source.blendEquation;
-    target.blendSrcAlpha = source.blendSrcAlpha;
-    target.blendDstAlpha = source.blendDstAlpha;
-    target.blendEquationAlpha = source.blendEquationAlpha;
-  }
-
-  private static applyPhysicalProperties(
-    target: MeshPhysicalMaterial,
-    config: BasicToPhysicalConverterConfig,
-  ): void {
-    if (config.clearcoat !== undefined) {
-      target.clearcoat = config.clearcoat;
-    }
-
-    if (config.clearcoatRoughness !== undefined) {
-      target.clearcoatRoughness = config.clearcoatRoughness;
-    }
-
-    if (config.sheen !== undefined) {
-      target.sheen = config.sheen;
-    }
-
-    if (config.transmission !== undefined) {
-      target.transmission = config.transmission;
-    }
-
-    if (config.ior !== undefined) {
-      target.ior = config.ior;
-    }
+    copyBaseMaps(source, target);
+    target.envMap = source.envMap;
   }
 }

@@ -31,16 +31,9 @@ export class SceneTraversal {
 
   /** @param name - Case-sensitive. */
   public static getMaterialByName(object: Object3D, name: string): Material | undefined {
-    if (object instanceof Mesh) {
-      if (Array.isArray(object.material)) {
-        for (const material of object.material) {
-          if (material.name === name) {
-            return material;
-          }
-        }
-      } else if (object.material.name === name) {
-        return object.material;
-      }
+    const own = getMaterials(object).find((material) => material.name === name);
+    if (own) {
+      return own;
     }
 
     for (const child of object.children) {
@@ -73,21 +66,13 @@ export class SceneTraversal {
     type: Constructor<T>,
     callback: (material: T) => void,
   ): void {
-    if (object instanceof Mesh) {
-      if (Array.isArray(object.material)) {
-        for (const material of object.material) {
-          if (material instanceof type) {
-            callback(material);
-          }
+    SceneTraversal.enumerateObjects(object, (node) => {
+      for (const material of getMaterials(node)) {
+        if (material instanceof type) {
+          callback(material);
         }
-      } else if (object.material instanceof type) {
-        callback(object.material);
       }
-    }
-
-    for (const child of object.children) {
-      SceneTraversal.enumerateMaterialsByType(child, type, callback);
-    }
+    });
   }
 
   public static enumerateObjects(object: Object3D, callback: (object: Object3D) => void): void {
@@ -132,9 +117,7 @@ export class SceneTraversal {
     const materialOwners = new Map<Material, Set<Mesh>>();
 
     SceneTraversal.enumerateObjectsByType(object, Mesh, (mesh) => {
-      const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-
-      for (const material of materials) {
+      for (const material of getMaterials(mesh)) {
         let owners = materialOwners.get(material);
         if (!owners) {
           owners = new Set<Mesh>();
@@ -159,23 +142,8 @@ export class SceneTraversal {
       }
     }
 
-    if (replacements.size === 0) {
-      return;
-    }
-
-    for (const [oldMaterial, newMaterial] of replacements) {
-      const ownersSet = materialOwners.get(oldMaterial);
-      if (!ownersSet) {
-        continue;
-      }
-
-      for (const mesh of ownersSet) {
-        if (Array.isArray(mesh.material)) {
-          mesh.material = mesh.material.map((m) => (m === oldMaterial ? newMaterial : m));
-        } else if (mesh.material === oldMaterial) {
-          mesh.material = newMaterial;
-        }
-      }
+    if (replacements.size > 0) {
+      SceneTraversal.replaceMaterials(object, replacements);
     }
   }
 
@@ -184,22 +152,17 @@ export class SceneTraversal {
     object: Object3D,
     filter: RegExp | ((object: Object3D) => boolean),
   ): Object3D[] {
-    let result: Object3D[] = [];
+    const matches =
+      typeof filter === "function"
+        ? filter
+        : ({ name }: Object3D): boolean => name !== "" && testName(filter, name);
 
-    if (typeof filter === "function") {
-      if (filter(object)) {
-        result.push(object);
+    const result: Object3D[] = [];
+    SceneTraversal.enumerateObjects(object, (node) => {
+      if (matches(node)) {
+        result.push(node);
       }
-    } else {
-      if (object.name && testName(filter, object.name)) {
-        result.push(object);
-      }
-    }
-
-    for (const child of object.children) {
-      result = result.concat(SceneTraversal.filterObjects(child, filter));
-    }
-
+    });
     return result;
   }
 
@@ -208,63 +171,25 @@ export class SceneTraversal {
     object: Object3D,
     filter: RegExp | ((object: Material) => boolean),
   ): Material[] {
-    let result: Material[] = [];
+    const matches =
+      typeof filter === "function"
+        ? filter
+        : ({ name }: Material): boolean => testName(filter, name);
 
-    if (object instanceof Mesh) {
-      if (Array.isArray(object.material)) {
-        for (const material of object.material) {
-          if (typeof filter === "function") {
-            if (filter(material)) {
-              result.push(material);
-            }
-          } else if (testName(filter, material.name)) {
-            result.push(material);
-          }
-        }
-      } else if (typeof filter === "function") {
-        if (filter(object.material)) {
-          result.push(object.material);
-        }
-      } else if (testName(filter, object.material.name)) {
-        result.push(object.material);
-      }
-    }
-
-    for (const child of object.children) {
-      result = result.concat(SceneTraversal.filterMaterials(child, filter));
-    }
-
+    const result: Material[] = [];
+    SceneTraversal.enumerateObjects(object, (node) => {
+      result.push(...getMaterials(node).filter((material) => matches(material)));
+    });
     return result;
   }
 
   public static findMaterialUsers(object: Object3D, materials: Material[]): Mesh[] {
-    let result: Mesh[] = [];
-
-    if (object instanceof Mesh) {
-      let hasMatchingMaterial = false;
-
-      if (Array.isArray(object.material)) {
-        for (const material of object.material) {
-          if (materials.includes(material)) {
-            hasMatchingMaterial = true;
-            break;
-          }
-        }
-      } else {
-        if (materials.includes(object.material)) {
-          hasMatchingMaterial = true;
-        }
+    const result: Mesh[] = [];
+    SceneTraversal.enumerateObjectsByType(object, Mesh, (mesh) => {
+      if (getMaterials(mesh).some((material) => materials.includes(material))) {
+        result.push(mesh);
       }
-
-      if (hasMatchingMaterial) {
-        result.push(object);
-      }
-    }
-
-    for (const child of object.children) {
-      result = result.concat(SceneTraversal.findMaterialUsers(child, materials));
-    }
-
+    });
     return result;
   }
 
@@ -282,30 +207,31 @@ export class SceneTraversal {
 
     const clonedMaterial = originalMaterial.clone();
 
-    SceneTraversal.replaceMaterial(object, originalMaterial, clonedMaterial);
+    SceneTraversal.replaceMaterials(object, new Map([[originalMaterial, clonedMaterial]]));
 
     return clonedMaterial;
   }
 
-  private static replaceMaterial(
+  private static replaceMaterials(
     object: Object3D,
-    oldMaterial: Material,
-    newMaterial: Material,
+    replacements: ReadonlyMap<Material, Material>,
   ): void {
-    if (object instanceof Mesh) {
-      if (Array.isArray(object.material)) {
-        object.material = object.material.map((material) =>
-          material === oldMaterial ? newMaterial : material,
-        );
-      } else if (object.material === oldMaterial) {
-        object.material = newMaterial;
-      }
-    }
-
-    for (const child of object.children) {
-      SceneTraversal.replaceMaterial(child, oldMaterial, newMaterial);
-    }
+    SceneTraversal.enumerateObjectsByType(object, Mesh, (mesh) => {
+      const owner: { material: Material | Material[] } = mesh;
+      owner.material = Array.isArray(owner.material)
+        ? owner.material.map((material) => replacements.get(material) ?? material)
+        : (replacements.get(owner.material) ?? owner.material);
+    });
   }
+}
+
+/** Materials of a mesh, none for other objects. */
+function getMaterials(object: Object3D): readonly Material[] {
+  if (!(object instanceof Mesh)) {
+    return [];
+  }
+  const material = object.material as Material | Material[];
+  return Array.isArray(material) ? material : [material];
 }
 
 /** Tests a name from the start of it: a global or sticky RegExp would resume at `lastIndex`. */

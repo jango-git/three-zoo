@@ -1,4 +1,9 @@
-/** Base class for FOV policies that derive a vertical FOV from the current aspect ratio. */
+/**
+ * Base class for FOV policies that derive a vertical FOV from the current aspect ratio.
+ *
+ * Changing the angles of a policy already set on a camera takes effect at the camera's next
+ * `updateProjectionMatrix()`.
+ */
 export abstract class FovPolicy {
   /**
    * Vertical FOV in degrees for the given aspect ratio (width / height).

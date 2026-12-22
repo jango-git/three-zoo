@@ -1,14 +1,19 @@
 import type { MeshStandardMaterial } from "three";
 import { MeshBasicMaterial } from "three";
 
+import type { ConverterOptions } from "./ConverterOptions.js";
+import { copyCommonProperties } from "./copyCommonProperties.js";
+import { copyBaseMaps } from "./copyTextureMaps.js";
+
 const METALNESS_BRIGHTNESS_FACTOR = 0.3;
 const EMISSIVE_CONTRIBUTION_FACTOR = 0.5;
 
-export interface StandardToBasicConverterOptions {
-  preserveName: boolean;
-  copyUserData: boolean;
-  disposeOriginal: boolean;
+export interface StandardToBasicConverterOptions extends ConverterOptions {
   combineEmissive: boolean;
+  /**
+   * Multiplies the color to stand in for the missing lighting. Channels are clamped to 1 after it.
+   * Default: 1.3. Pass 1 to keep the color.
+   */
   brightnessFactor: number;
 }
 
@@ -28,10 +33,9 @@ export class StandardToBasicConverter {
 
     const basicMaterial = new MeshBasicMaterial();
 
-    this.copyBasicProperties(standardMaterial, basicMaterial, config);
+    copyCommonProperties(standardMaterial, basicMaterial, config);
     this.convertColorProperties(standardMaterial, basicMaterial, config);
     this.convertTextureMaps(standardMaterial, basicMaterial);
-    this.convertTransparencyProperties(standardMaterial, basicMaterial);
 
     if (config.disposeOriginal) {
       standardMaterial.dispose();
@@ -39,27 +43,6 @@ export class StandardToBasicConverter {
 
     basicMaterial.needsUpdate = true;
     return basicMaterial;
-  }
-
-  private static copyBasicProperties(
-    source: MeshStandardMaterial,
-    target: MeshBasicMaterial,
-    config: Required<StandardToBasicConverterOptions>,
-  ): void {
-    if (config.preserveName) {
-      target.name = source.name;
-    }
-
-    target.side = source.side;
-    target.visible = source.visible;
-    target.fog = source.fog;
-    target.wireframe = source.wireframe;
-    target.wireframeLinewidth = source.wireframeLinewidth;
-    target.vertexColors = source.vertexColors;
-
-    if (config.copyUserData) {
-      target.userData = { ...source.userData };
-    }
   }
 
   private static convertColorProperties(
@@ -88,43 +71,15 @@ export class StandardToBasicConverter {
   }
 
   private static convertTextureMaps(source: MeshStandardMaterial, target: MeshBasicMaterial): void {
-    if (source.map) {
-      target.map = source.map;
-    }
-
-    if (source.alphaMap) {
-      target.alphaMap = source.alphaMap;
-    }
+    copyBaseMaps(source, target);
 
     if (source.envMap) {
       target.envMap = source.envMap;
       target.reflectivity = source.metalness;
     }
 
-    if (source.lightMap) {
-      target.lightMap = source.lightMap;
-      target.lightMapIntensity = source.lightMapIntensity;
-    }
-
-    if (source.aoMap) {
-      target.aoMap = source.aoMap;
-      target.aoMapIntensity = source.aoMapIntensity;
-    }
-
     if (source.metalnessMap) {
       target.specularMap = source.metalnessMap;
     }
-  }
-
-  private static convertTransparencyProperties(
-    source: MeshStandardMaterial,
-    target: MeshBasicMaterial,
-  ): void {
-    target.transparent = source.transparent;
-    target.opacity = source.opacity;
-    target.alphaTest = source.alphaTest;
-    target.depthTest = source.depthTest;
-    target.depthWrite = source.depthWrite;
-    target.blending = source.blending;
   }
 }

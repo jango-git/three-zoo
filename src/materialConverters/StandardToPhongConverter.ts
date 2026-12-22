@@ -1,14 +1,14 @@
 import type { MeshStandardMaterial } from "three";
 import { Color, MeshPhongMaterial } from "three";
 
-const MAX_SHININESS = 100;
-const METALNESS_DARKNESS_FACTOR = 0.3;
-const REFLECTIVITY_BOOST = 0.1;
+import type { ConverterOptions } from "./ConverterOptions.js";
+import { copyCommonProperties } from "./copyCommonProperties.js";
+import { copySurfaceMaps } from "./copyTextureMaps.js";
+import { convertMetallicColor, convertReflection } from "./legacyShading.js";
 
-export interface StandardToPhongConverterOptions {
-  preserveName: boolean;
-  copyUserData: boolean;
-  disposeOriginal: boolean;
+const MAX_SHININESS = 100;
+
+export interface StandardToPhongConverterOptions extends ConverterOptions {
   maxShininess: number;
   specularIntensity: number;
 }
@@ -29,10 +29,10 @@ export class StandardToPhongConverter {
 
     const phongMaterial = new MeshPhongMaterial();
 
-    this.copyBasicProperties(material, phongMaterial, config);
+    copyCommonProperties(material, phongMaterial, config);
+    phongMaterial.flatShading = material.flatShading;
     this.convertColorProperties(material, phongMaterial, config);
     this.convertTextureMaps(material, phongMaterial);
-    this.convertTransparencyProperties(material, phongMaterial);
 
     if (config.disposeOriginal) {
       material.dispose();
@@ -42,39 +42,12 @@ export class StandardToPhongConverter {
     return phongMaterial;
   }
 
-  private static copyBasicProperties(
-    source: MeshStandardMaterial,
-    target: MeshPhongMaterial,
-    config: Required<StandardToPhongConverterOptions>,
-  ): void {
-    if (config.preserveName) {
-      target.name = source.name;
-    }
-
-    target.side = source.side;
-    target.visible = source.visible;
-    target.fog = source.fog;
-    target.wireframe = source.wireframe;
-    target.wireframeLinewidth = source.wireframeLinewidth;
-    target.vertexColors = source.vertexColors;
-    target.flatShading = source.flatShading;
-
-    if (config.copyUserData) {
-      target.userData = { ...source.userData };
-    }
-  }
-
   private static convertColorProperties(
     source: MeshStandardMaterial,
     target: MeshPhongMaterial,
     config: Required<StandardToPhongConverterOptions>,
   ): void {
-    target.color = source.color.clone();
-
-    if (source.metalness > 0) {
-      const metalnessFactor = 1 - source.metalness * METALNESS_DARKNESS_FACTOR;
-      target.color.multiplyScalar(metalnessFactor);
-    }
+    convertMetallicColor(source, target);
 
     target.shininess = (1 - source.roughness) * config.maxShininess;
 
@@ -92,63 +65,11 @@ export class StandardToPhongConverter {
   }
 
   private static convertTextureMaps(source: MeshStandardMaterial, target: MeshPhongMaterial): void {
-    if (source.map) {
-      target.map = source.map;
-    }
-
-    if (source.emissiveMap) {
-      target.emissiveMap = source.emissiveMap;
-    }
-
-    if (source.normalMap) {
-      target.normalMap = source.normalMap;
-      target.normalScale = source.normalScale.clone();
-    }
-
-    if (source.bumpMap) {
-      target.bumpMap = source.bumpMap;
-      target.bumpScale = source.bumpScale;
-    }
-
-    if (source.displacementMap) {
-      target.displacementMap = source.displacementMap;
-      target.displacementScale = source.displacementScale;
-      target.displacementBias = source.displacementBias;
-    }
-
-    if (source.lightMap) {
-      target.lightMap = source.lightMap;
-      target.lightMapIntensity = source.lightMapIntensity;
-    }
-
-    if (source.aoMap) {
-      target.aoMap = source.aoMap;
-      target.aoMapIntensity = source.aoMapIntensity;
-    }
-
-    if (source.envMap) {
-      target.envMap = source.envMap;
-      target.reflectivity = Math.min(source.metalness + REFLECTIVITY_BOOST, 1.0);
-    }
-
-    if (source.alphaMap) {
-      target.alphaMap = source.alphaMap;
-    }
+    copySurfaceMaps(source, target);
+    convertReflection(source, target);
 
     if (source.metalnessMap) {
       target.specularMap = source.metalnessMap;
     }
-  }
-
-  private static convertTransparencyProperties(
-    source: MeshStandardMaterial,
-    target: MeshPhongMaterial,
-  ): void {
-    target.transparent = source.transparent;
-    target.opacity = source.opacity;
-    target.alphaTest = source.alphaTest;
-    target.depthTest = source.depthTest;
-    target.depthWrite = source.depthWrite;
-    target.blending = source.blending;
   }
 }

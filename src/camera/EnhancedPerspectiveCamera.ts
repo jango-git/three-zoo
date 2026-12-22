@@ -54,7 +54,9 @@ export class EnhancedPerspectiveCamera extends PerspectiveCamera {
    * space). Calls `skeleton.update()` internally before sampling vertices.
    */
   public lookAtMeshCenterOfMass(skinnedMesh: SkinnedMesh): void {
-    skinnedMesh.updateWorldMatrix(true, true);
+    skinnedMesh.updateWorldMatrix(true, false);
+    /* Only this one brings the bind matrix of a skinned mesh up to date */
+    skinnedMesh.updateMatrixWorld(true);
     skinnedMesh.skeleton.update();
 
     const position = skinnedMesh.geometry.attributes["position"] as BufferAttribute;
@@ -76,16 +78,17 @@ export class EnhancedPerspectiveCamera extends PerspectiveCamera {
     this.lookAt(centroid);
   }
 
-  public override clone(): this {
-    const camera = new EnhancedPerspectiveCamera(
-      this.fovPolicyInternal.clone(),
-      this.aspect,
-      this.near,
-      this.far,
-    ) as this;
+  /** Takes over a copy of the policy too, unless `source` is a plain `PerspectiveCamera`. */
+  public override copy(source: this, recursive?: boolean): this {
+    super.copy(source, recursive);
+    if (source instanceof EnhancedPerspectiveCamera) {
+      this.fovPolicyInternal = source.fovPolicyInternal.clone();
+    }
+    return this;
+  }
 
-    camera.copy(this, true);
-    camera.updateProjectionMatrix();
-    return camera;
+  public override clone(): this {
+    const camera = new EnhancedPerspectiveCamera(this.fovPolicyInternal) as this;
+    return camera.copy(this, true);
   }
 }

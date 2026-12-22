@@ -1,18 +1,28 @@
 import type { Object3D } from "three";
 import { MathUtils, Quaternion, Vector3 } from "three";
 
+import {
+  EPSILON,
+  limitSoftly,
+  pickPerpendicular,
+  turnInWorld,
+  updateWorldMatrices,
+} from "./ikMath.js";
+
+/** Most refinements of an aim at a point, each taking up the miss of the last one */
+const MAX_POINT_ITERATIONS = 16;
+
 /**
  * Distributes aim rotation across a chain of bones.
  *
- * Computes the swing rotation from `currentDirection` to `targetDirection`
+ * Computes the swing rotation from the current direction to the target one
  * and splits it across bones according to `curve` weights.
  *
  * Mutates `bone.quaternion` directly. Call after AnimationMixer update.
+ *
+ * Matrices are handled as in `TwoBoneIK`.
  */
 export class AimChainIK {
-  /** Numerical stability threshold. */
-  public epsilon = 1e-5;
-
   /**
    * Global blend weight. 0 = solver has no effect, 1 = full effect.
    * Clamped to 0-1 internally.
@@ -27,28 +37,42 @@ export class AimChainIK {
    * Compared by reference - mutating values in-place won't trigger
    * renormalization. Assign a new array to update.
    *
-   * Length must match bone count; mismatches throw on `solve()`.
+   * Length must match bone count; mismatches throw on a solve.
    */
   public curve: readonly number[];
 
-  private readonly swingAxis: Vector3 = new Vector3();
-  private readonly deltaRotation: Quaternion = new Quaternion();
-  private readonly boneWorldQuaternion: Quaternion = new Quaternion();
-  private readonly parentWorldQuaternion: Quaternion = new Quaternion();
+  /** Largest turn of the whole chain from its pose, in radians. */
+  public maxAngle = Math.PI;
 
-  private normalizedCurve: number[] = [];
-  private lastCurveReference: readonly number[] | undefined = undefined;
+  /** Range before `maxAngle`, in radians, over which the turn eases into it instead of stopping at it. */
+  public angleSoftness = 0;
+
+  private readonly bonePositions: readonly Vector3[];
+  private readonly pivot = new Vector3();
+  private readonly swingAxis = new Vector3();
+  private readonly from = new Vector3();
+  private readonly to = new Vector3();
+  private readonly unitFrom = new Vector3();
+  private readonly rayDirection = new Vector3();
+  private readonly rayPoint = new Vector3();
+  private readonly correctedTarget = new Vector3();
+
+  private readonly boneTurn = new Quaternion();
+
+  private shares: readonly number[] = [];
+  private sharesCurve: readonly number[] | undefined = undefined;
 
   /**
-   * @param bones - Ordered from root to tip. Must contain at least one bone.
+   * @param bones - Ordered from root to tip, each below the one before it. Must contain at least
+   * one bone.
    */
   constructor(public readonly bones: readonly Object3D[]) {
     if (bones.length === 0) {
       throw new Error("AimChainIK requires at least one bone.");
     }
 
-    const uniform: number[] = Array(bones.length).fill(1);
-    this.curve = uniform;
+    this.curve = bones.map(() => 1);
+    this.bonePositions = bones.map(() => new Vector3());
   }
 
   /**
@@ -63,111 +87,151 @@ export class AimChainIK {
    * @param targetDirection - Where it should aim.
    */
   public solve(currentDirection: Vector3, targetDirection: Vector3): void {
-    const effectiveWeight = MathUtils.clamp(this.weight, 0, 1);
-    if (effectiveWeight < this.epsilon) {
+    if (this.weight < EPSILON) {
       return;
     }
+    this.updateMatrices();
+    this.turnBones(this.measureSwing(currentDirection, targetDirection));
+  }
 
-    const currentLength = currentDirection.length();
-    const targetLength = targetDirection.length();
-
-    if (currentLength < this.epsilon || targetLength < this.epsilon) {
+  /**
+   * Rotate the chain so that a ray carried by its last bone, e.g. the barrel of a gun or a line of
+   * sight, passes through `target`. Unlike `solve`, accounts for the origin of the ray moving as
+   * the chain turns, which matters for near targets.
+   *
+   * All vectors are in world space, sampled **before** the call, and are not mutated.
+   *
+   * A target closer to the chain than `origin` is behind the start of the ray in any pose. The chain
+   * then only turns `origin` toward it. With a turn past about 120 degrees the ray can miss a near
+   * target.
+   *
+   * @param origin - Where the ray currently starts.
+   * @param direction - Where the ray currently points.
+   * @param target - Point it should pass through.
+   */
+  public solveToPoint(origin: Vector3, direction: Vector3, target: Vector3): void {
+    if (this.weight < EPSILON || direction.lengthSq() === 0) {
       return;
     }
+    this.updateMatrices();
+    this.readPivot();
+    this.rayDirection.copy(direction).normalize();
 
-    const dotProduct = MathUtils.clamp(
-      currentDirection.dot(targetDirection) / (currentLength * targetLength),
-      -1,
-      1,
-    );
-
-    const totalAngle = Math.acos(dotProduct);
-    if (totalAngle < this.epsilon) {
-      return;
-    }
-
-    this.swingAxis.copy(currentDirection).cross(targetDirection).normalize();
-
-    // Near-opposite directions: pick an arbitrary perpendicular axis.
-    if (this.swingAxis.lengthSq() < this.epsilon) {
-      this.swingAxis.set(0, 1, 0);
-      this.swingAxis.addScaledVector(
-        currentDirection,
-        -this.swingAxis.dot(currentDirection) / (currentLength * currentLength),
+    const tolerance = EPSILON * this.pivot.distanceTo(target);
+    this.correctedTarget.copy(target);
+    let angle = 0;
+    for (let iteration = 0; iteration < MAX_POINT_ITERATIONS; iteration++) {
+      const ahead = this.findRayPoint(origin, this.correctedTarget.distanceTo(this.pivot));
+      angle = this.measureSwing(
+        this.from.subVectors(this.rayPoint, this.pivot),
+        this.to.subVectors(this.correctedTarget, this.pivot),
       );
-      if (this.swingAxis.lengthSq() < this.epsilon) {
-        this.swingAxis.set(1, 0, 0);
+      this.carryPoint(this.rayPoint, angle);
+      const miss = this.rayPoint.sub(target);
+      if (!ahead || miss.length() < tolerance) {
+        break;
       }
-      this.swingAxis.normalize();
+      this.correctedTarget.sub(miss);
     }
+    this.turnBones(angle);
+  }
 
-    const curve = this.getNormalizedCurve();
-    const weightedAngle = totalAngle * effectiveWeight;
+  /**
+   * Finds the point the chain turns about as a whole: the positions of the bones averaged by their
+   * shares. A small swing moves a point fixed to the last bone exactly as one about this pivot.
+   */
+  private readPivot(): void {
+    const shares = this.getShares();
+    this.pivot.set(0, 0, 0);
+    this.bones.forEach((bone, index) => {
+      const position = this.bonePositions[index].setFromMatrixPosition(bone.matrixWorld);
+      this.pivot.addScaledVector(position, shares[index]);
+    });
+  }
 
-    for (let index = 0; index < this.bones.length; index++) {
-      const bone = this.bones[index];
-      const boneAngle = weightedAngle * curve[index];
+  /**
+   * Finds the point of the ray `distance` away from the pivot, which a turn about the pivot can bring
+   * to a target as far away. For the ray `o + s * v` from the pivot,
+   * `s = -o.v + sqrt((o.v)^2 - o.o + distance^2)`. Returns false, with the point at the start of the
+   * ray, when the whole ray is farther away.
+   */
+  private findRayPoint(origin: Vector3, distance: number): boolean {
+    const offset = this.from.subVectors(origin, this.pivot);
+    const along = offset.dot(this.rayDirection);
+    const discriminant = along * along - offset.lengthSq() + distance * distance;
+    const step = Math.sqrt(Math.max(0, discriminant)) - along;
+    const ahead = discriminant >= 0 && step >= 0;
+    this.rayPoint.copy(origin).addScaledVector(this.rayDirection, ahead ? step : 0);
+    return ahead;
+  }
 
-      if (boneAngle < this.epsilon) {
-        continue;
-      }
+  /** Sets `swingAxis` to the axis of the swing between two directions and returns its angle. */
+  private measureSwing(from: Vector3, to: Vector3): number {
+    const lengths = from.length() * to.length();
+    if (lengths === 0) {
+      return 0;
+    }
+    const sine = this.swingAxis.crossVectors(from, to).length() / lengths;
+    const cosine = from.dot(to) / lengths;
 
-      this.deltaRotation.setFromAxisAngle(this.swingAxis, boneAngle);
+    if (sine > EPSILON) {
+      this.swingAxis.normalize();
+    } else if (cosine < 0) {
+      pickPerpendicular(this.unitFrom.copy(from).normalize(), this.swingAxis);
+    } else {
+      return 0;
+    }
+    return Math.atan2(sine, cosine);
+  }
 
-      if (bone.parent) {
-        bone.parent.getWorldQuaternion(this.parentWorldQuaternion);
-      } else {
-        this.parentWorldQuaternion.identity();
-      }
-
-      // localDelta = parentInverse * worldDelta * parentWorld
-      this.boneWorldQuaternion
-        .copy(this.parentWorldQuaternion)
-        .invert()
-        .multiply(this.deltaRotation)
-        .multiply(this.parentWorldQuaternion);
-
-      bone.quaternion.premultiply(this.boneWorldQuaternion);
+  /** Moves a world-space point fixed to the last bone to where a swing of the chain by `angle` takes it. */
+  private carryPoint(point: Vector3, angle: number): void {
+    const shares = this.getShares();
+    for (let index = this.bones.length - 1; index >= 0; index--) {
+      const center = this.bonePositions[index];
+      point
+        .sub(center)
+        .applyAxisAngle(this.swingAxis, angle * shares[index])
+        .add(center);
     }
   }
 
   /**
-   * Returns normalized curve (sums to 1).
-   * Rebuilds only when the `curve` reference changes.
+   * Turns the bones about `swingAxis` by their shares of `angle`, within the limit. Turns about one
+   * axis commute, so each bone takes its share from the parent rotation of the unsolved pose.
    */
-  private getNormalizedCurve(): readonly number[] {
-    if (this.lastCurveReference === this.curve) {
-      return this.normalizedCurve;
+  private turnBones(angle: number): void {
+    const shares = this.getShares();
+    const turn =
+      limitSoftly(angle, this.maxAngle, this.angleSoftness) * MathUtils.clamp(this.weight, 0, 1);
+    if (turn === 0) {
+      return;
     }
 
-    if (this.curve.length !== this.bones.length) {
-      throw new Error(
-        `AimChainIK: curve length (${this.curve.length}) must match bone count (${this.bones.length}).`,
+    this.bones.forEach((bone, index) => {
+      this.boneTurn.setFromAxisAngle(this.swingAxis, turn * shares[index]);
+      turnInWorld(bone, this.boneTurn);
+    });
+  }
+
+  private updateMatrices(): void {
+    updateWorldMatrices(this.bones[this.bones.length - 1]);
+  }
+
+  /** `curve` scaled to a sum of 1, uniform for a curve of zeros. Rebuilt when `curve` is assigned. */
+  private getShares(): readonly number[] {
+    if (this.sharesCurve !== this.curve) {
+      if (this.curve.length !== this.bones.length) {
+        throw new Error(
+          `AimChainIK: curve length (${this.curve.length}) must match bone count (${this.bones.length}).`,
+        );
+      }
+      const sum = this.curve.reduce((total, value) => total + value, 0);
+      this.shares = this.curve.map((value) =>
+        sum < EPSILON ? 1 / this.bones.length : value / sum,
       );
+      this.sharesCurve = this.curve;
     }
-
-    let sum = 0;
-    for (const value of this.curve) {
-      sum += value;
-    }
-
-    if (this.normalizedCurve.length !== this.curve.length) {
-      this.normalizedCurve = new Array(this.curve.length);
-    }
-
-    if (sum < this.epsilon) {
-      const uniform = 1 / this.bones.length;
-      for (let index = 0; index < this.normalizedCurve.length; index++) {
-        this.normalizedCurve[index] = uniform;
-      }
-    } else {
-      const inverseSum = 1 / sum;
-      for (let index = 0; index < this.curve.length; index++) {
-        this.normalizedCurve[index] = this.curve[index] * inverseSum;
-      }
-    }
-
-    this.lastCurveReference = this.curve;
-    return this.normalizedCurve;
+    return this.shares;
   }
 }

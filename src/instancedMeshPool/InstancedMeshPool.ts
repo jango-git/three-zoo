@@ -1,13 +1,19 @@
-import type { BufferGeometry, Material, Scene } from "three";
-import { InstancedMesh, Matrix4 } from "three";
+import type { BufferGeometry, Material, Object3D } from "three";
+import { InstancedBufferAttribute, InstancedMesh, Matrix4 } from "three";
 
 const DEFAULT_INITIAL_CAPACITY = 16;
-const DEFAULT_CAPACITY_STEP = 8;
 const MATRIX_SIZE = 16;
 
 export interface InstancedMeshPoolOptions {
+  /** Instances a new mesh has room for. Default: 16. */
   initialCapacity?: number;
+  /** Instances a full mesh gains room for. By default a full mesh doubles its capacity. */
   capacityStep?: number;
+  /**
+   * Sets up each mesh the pool creates, e.g. its shadows and layers. Runs once per mesh, before the
+   * mesh is added to the parent. Frustum culling is off by default.
+   */
+  configureMesh?: (mesh: InstancedMesh, tag: string) => void;
 }
 
 interface InstanceDescriptor {
@@ -17,8 +23,6 @@ interface InstanceDescriptor {
 
 interface InstancedMeshPoolEntry {
   mesh: InstancedMesh;
-  geometry: BufferGeometry;
-  material: Material;
   tag: string;
   capacity: number;
   count: number;
@@ -29,20 +33,27 @@ const TEMP_MATRIX_A = new Matrix4();
 const TEMP_MATRIX_B = new Matrix4();
 const IDENTITY_MATRIX = new Matrix4();
 
+/**
+ * Draws instances in one `InstancedMesh` per combination of geometry, material and tag. A mesh
+ * stays the same object for the life of the pool.
+ */
 export class InstancedMeshPool {
   private readonly initialCapacity: number;
-  private readonly capacityStep: number;
+  private readonly capacityStep?: number;
+  private readonly configureMesh?: (mesh: InstancedMesh, tag: string) => void;
 
   private readonly entries: Map<string, InstancedMeshPoolEntry> = new Map();
   private readonly descriptors: Map<number, InstanceDescriptor> = new Map();
   private nextHandler = 1;
 
+  /** @param parent - Object the meshes are added to. Instance transforms are in its local space. */
   constructor(
-    private readonly scene: Scene,
-    options: Partial<InstancedMeshPoolOptions> = {},
+    private readonly parent: Object3D,
+    options: InstancedMeshPoolOptions = {},
   ) {
     this.initialCapacity = options.initialCapacity ?? DEFAULT_INITIAL_CAPACITY;
-    this.capacityStep = options.capacityStep ?? DEFAULT_CAPACITY_STEP;
+    this.capacityStep = options.capacityStep;
+    this.configureMesh = options.configureMesh;
   }
 
   public isValidHandler(handler: number): boolean {
@@ -73,7 +84,7 @@ export class InstancedMeshPool {
 
   public destroy(): void {
     for (const entry of this.entries.values()) {
-      this.scene.remove(entry.mesh);
+      this.parent.remove(entry.mesh);
       entry.mesh.dispose();
     }
     this.entries.clear();
@@ -144,35 +155,23 @@ export class InstancedMeshPool {
     descriptor.entry.mesh.instanceMatrix.needsUpdate = true;
   }
 
-  /** @internal */
-  public getTransformMatrix(handler: number, target: Matrix4): Matrix4 | undefined {
-    const descriptor = this.descriptors.get(handler);
-    if (descriptor === undefined) {
-      return undefined;
-    }
-
-    descriptor.entry.mesh.getMatrixAt(descriptor.index, target);
-    return target;
-  }
-
   private getOrCreateEntry(
     geometry: BufferGeometry,
     material: Material,
     tag: string,
   ): InstancedMeshPoolEntry {
-    const key = `${geometry.uuid}:${material.uuid}`;
+    const key = `${geometry.uuid}:${material.uuid}:${tag}`;
     let entry = this.entries.get(key);
 
     if (entry === undefined) {
       const mesh = new InstancedMesh(geometry, material, this.initialCapacity);
       mesh.count = 0;
       mesh.frustumCulled = false;
-      this.scene.add(mesh);
+      this.configureMesh?.(mesh, tag);
+      this.parent.add(mesh);
 
       entry = {
         mesh,
-        geometry,
-        material,
         tag,
         capacity: this.initialCapacity,
         count: 0,
@@ -185,24 +184,18 @@ export class InstancedMeshPool {
   }
 
   private growEntry(entry: InstancedMeshPoolEntry): void {
-    const newCapacity = entry.capacity + this.capacityStep;
-    const newMesh = new InstancedMesh(entry.geometry, entry.material, newCapacity);
+    const { mesh, capacity } = entry;
+    const step = Math.max(1, this.capacityStep ?? capacity);
+    const matrices = new Float32Array((capacity + step) * MATRIX_SIZE);
+    matrices.set(mesh.instanceMatrix.array);
 
-    newMesh.frustumCulled = false;
-    newMesh.renderOrder = entry.mesh.renderOrder;
+    const instanceMatrix = new InstancedBufferAttribute(matrices, MATRIX_SIZE);
+    instanceMatrix.setUsage(mesh.instanceMatrix.usage);
 
-    const oldArray = entry.mesh.instanceMatrix.array;
-    const newArray = newMesh.instanceMatrix.array;
-    newArray.set(oldArray);
-    newMesh.instanceMatrix.needsUpdate = true;
-
-    this.scene.remove(entry.mesh);
-    entry.mesh.dispose();
-    this.scene.add(newMesh);
-
-    entry.mesh = newMesh;
-    entry.capacity = newCapacity;
-    entry.mesh.count = entry.count;
+    /* Frees the GPU buffer of the replaced matrices, the mesh itself stays usable */
+    mesh.dispose();
+    mesh.instanceMatrix = instanceMatrix;
+    entry.capacity = capacity + step;
   }
 
   private sortEntryInstances(
